@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Giám sát té ngã</title>
+<style>
+:root{--bg:#f4f6fa;--card:#fff;--ink:#1d2433;--mute:#667085;--line:#e3e7ef;--ok:#12805c;--okbg:#e6f6ef;--bad:#c62828;--badbg:#fdecec;--blue:#2f5fd0}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+.wrap{max-width:860px;margin:0 auto;padding:12px 16px 32px}
+h1{font-size:19px;margin:6px 0 2px}
+.sub{color:var(--mute);font-size:13px;margin-bottom:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:12px}
+.st{display:flex;align-items:center;justify-content:space-between;gap:12px;border-radius:12px;padding:14px 16px;margin-bottom:12px;background:var(--okbg);color:var(--ok);border:1px solid #b9e4d2}
+.st b{font-size:22px;letter-spacing:.3px}
+.st small{display:block;font-size:13px;opacity:.85;margin-top:2px}
+.st.bad{background:var(--badbg);color:var(--bad);border-color:#f3b8b8;animation:nhay 1s infinite}
+.st.off{background:#eef0f4;color:var(--mute);border-color:var(--line)}
+@keyframes nhay{50%{background:#f9d4d4}}
+button{font:inherit;font-size:13px;padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer;white-space:nowrap}
+h2{font-size:14px;margin:0 0 8px;color:var(--mute);font-weight:600}
+canvas{width:100%;height:170px;display:block}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.kv{background:var(--bg);border-radius:8px;padding:8px 10px}
+.kv span{display:block;font-size:12px;color:var(--mute)}
+.kv b{font-size:16px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:6px 4px;border-bottom:1px solid var(--line)}
+th{color:var(--mute);font-weight:600;font-size:12px}
+.empty{color:var(--mute);font-size:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Giám sát phát hiện té ngã</h1>
+<div class="sub" id="mode">ESP32-S3 · suy luận tại chỗ</div>
+
+<div class="st off" id="st"><div><b id="stt">Đang kết nối…</b><small id="sts">Chờ dữ liệu từ thiết bị</small></div>
+<button id="am">Bật âm báo</button></div>
+
+<div class="card"><h2>Độ lớn gia tốc (g), 30 giây gần nhất</h2><canvas id="cw"></canvas></div>
+<div class="card"><h2>Xác suất ngã của từng cửa sổ (ngưỡng 0,5)</h2><canvas id="cp"></canvas></div>
+
+<div class="card"><h2>Trạng thái thiết bị</h2><div class="grid">
+<div class="kv"><span>Thời gian chạy</span><b id="k_up">–</b></div>
+<div class="kv"><span>Số cửa sổ đã xử lý</span><b id="k_nw">–</b></div>
+<div class="kv"><span>Số lần cảnh báo</span><b id="k_na">–</b></div>
+<div class="kv"><span>Tần số lấy mẫu đo được</span><b id="k_fs">–</b></div>
+<div class="kv"><span>Thời gian xử lý mỗi cửa sổ</span><b id="k_lat">–</b></div>
+<div class="kv"><span>Hướng đeo (y khi đứng ≈ −1 g)</span><b id="k_h">–</b></div>
+</div></div>
+
+<div class="card"><h2>Nhật ký cảnh báo</h2><div id="log" class="empty">Chưa có cảnh báo.</div></div>
+</div>
+<script>
+// Xem tai cho (trang do thiet bi phuc vu, dia chi IP): hoi /api moi giay.
+// Xem tu xa (trang dat tren GitHub Pages...): nhan du lieu qua MQTT.
+var MQTT_URL='wss://broker.emqx.io:8084/mqtt',CHU_DE='iuh-falldemo/j0gfynimtz';
+var q=new URLSearchParams(location.search);if(q.get('chude'))CHU_DE=q.get('chude');
+var TU_XA=!/^(\d+\.){3}\d+$/.test(location.hostname)&&location.hostname!=='localhost';
+var D=null,fail=0,lastNal=-1,amOn=false,ac=null,lastMsg=0;
+function $(i){return document.getElementById(i)}
+function vn(x,d){return x.toFixed(d).replace('.',',')}
+function gio(ts){var d=new Date(ts*1000),p=function(n){return (n<10?'0':'')+n};return p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds())}
+function luc(a){return a[3]>1.7e9?gio(a[3]):'giây '+vn(a[0],1)}
+function matKetNoi(t,s){var st=$('st');st.className='st off';$('stt').textContent=t;$('sts').textContent=s}
+function tg(s){s=Math.floor(s);var h=Math.floor(s/3600),m=Math.floor(s%3600/60),c=s%60;return (h?h+' giờ ':'')+m+' phút '+c+' giây'}
+$('am').onclick=function(){amOn=!amOn;this.textContent=amOn?'Tắt âm báo':'Bật âm báo';
+ if(amOn&&!ac){try{ac=new (window.AudioContext||window.webkitAudioContext)()}catch(e){}}if(amOn)beep()};
+function beep(){if(!ac)return;try{var t=ac.currentTime;for(var i=0;i<3;i++){var o=ac.createOscillator(),g=ac.createGain();
+ o.frequency.value=880;o.connect(g);g.connect(ac.destination);g.gain.setValueAtTime(.25,t+i*.35);g.gain.setValueAtTime(0,t+i*.35+.22);
+ o.start(t+i*.35);o.stop(t+i*.35+.25)}}catch(e){}}
+function cv(id){var c=$(id),r=window.devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;
+ if(c.width!=Math.round(w*r)||c.height!=Math.round(h*r)){c.width=Math.round(w*r);c.height=Math.round(h*r)}
+ var x=c.getContext('2d');x.setTransform(r,0,0,r,0,0);x.clearRect(0,0,w,h);return {x:x,w:w,h:h}}
+function axes(g,L,T,W,H,ymax,step,fmt){var x=g.x;x.font='11px system-ui,sans-serif';x.fillStyle='#667085';x.strokeStyle='#e3e7ef';x.lineWidth=1;
+ for(var v=0;v<=ymax+1e-9;v+=step){var y=T+H-v/ymax*H;x.beginPath();x.moveTo(L,y);x.lineTo(L+W,y);x.stroke();x.fillText(fmt(v),2,y+4)}}
+function veW(){var g=cv('cw'),L=34,T=8,W=g.w-L-6,H=g.h-T-20;if(!D||!D.wave.length)return;
+ var a=D.wave,n=a.length,fs=D.fsout,span=30,ym=3;for(var i=0;i<n;i++)if(a[i]/1000>ym)ym=Math.ceil(a[i]/1000);
+ axes(g,L,T,W,H,ym,ym>6?2:1,function(v){return v+' g'});var x=g.x,tl=D.win.length?D.win[D.win.length-1][0]:D.up;
+ x.fillStyle='#667085';x.fillText('−30 s',L,g.h-4);x.fillText('bây giờ',L+W-38,g.h-4);
+ D.win.forEach(function(r){if(!r[3])return;var px=L+W-(tl-r[0])/span*W;if(px<L)return;x.strokeStyle='#c62828';x.lineWidth=2;
+  x.beginPath();x.moveTo(px,T);x.lineTo(px,T+H);x.stroke()});
+ x.strokeStyle='#2f5fd0';x.lineWidth=1.6;x.beginPath();
+ for(var i=0;i<n;i++){var age=(n-1-i)/fs,px=L+W-age/span*W,py=T+H-Math.min(a[i]/1000,ym)/ym*H;if(px<L)continue;if(i==0||px-1<L)x.moveTo(px,py);else x.lineTo(px,py)}x.stroke()}
+function veP(){var g=cv('cp'),L=34,T=8,W=g.w-L-6,H=g.h-T-20;axes(g,L,T,W,H,1,.5,function(v){return vn(v,1)});if(!D)return;
+ var x=g.x,r=D.win,N=60,bw=W/N;x.fillStyle='#667085';x.fillText('60 cửa sổ gần nhất',L,g.h-4);
+ x.strokeStyle='#c62828';x.setLineDash([4,3]);x.beginPath();x.moveTo(L,T+H/2);x.lineTo(L+W,T+H/2);x.stroke();x.setLineDash([]);
+ for(var i=0;i<r.length;i++){var p=r[i][2];if(p<0)continue;var j=N-r.length+i,h=Math.max(1,p*H);
+  x.fillStyle=r[i][3]?'#c62828':(p>=.5?'#e07b39':'#2f5fd0');x.fillRect(L+j*bw+1,T+H-h,Math.max(1,bw-2),h)}}
+function ve(){if(!D)return;
+ $('mode').textContent='ESP32-S3 · '+D.mode+(TU_XA?' · xem từ xa qua Internet':' · '+D.sta+' máy đang nối WiFi thiết bị'+(D.ip?' · IP trong mạng: '+D.ip:''));
+ var st=$('st'),tl=D.win.length?D.win[D.win.length-1][0]:D.up,la=D.al.length?D.al[D.al.length-1]:null;
+ if(la&&tl-la[0]<10){st.className='st bad';$('stt').textContent='CẢNH BÁO NGÃ';$('sts').textContent='Phát hiện lúc '+luc(la)+', đỉnh '+vn(la[1],2)+' g'}
+ else{st.className='st';$('stt').textContent='Bình thường';$('sts').textContent=la?'Cảnh báo gần nhất cách đây '+Math.round(tl-la[0])+' s':'Chưa có cảnh báo'}
+ if(lastNal>=0&&D.nal>lastNal&&amOn)beep();lastNal=D.nal;
+ $('k_up').textContent=tg(D.up);$('k_nw').textContent=D.nwin;$('k_na').textContent=D.nal;
+ $('k_fs').textContent=D.fs>0?vn(D.fs,2)+' Hz':'–';$('k_lat').textContent=vn(D.lat,2)+' ms';
+ var y=D.mean[1];$('k_h').textContent='x '+vn(D.mean[0],2)+' · y '+vn(y,2)+' · z '+vn(D.mean[2],2);
+ if(!D.al.length){$('log').className='empty';$('log').textContent='Chưa có cảnh báo.'}
+ else{var s='<table><tr><th>#</th><th>Thời điểm</th><th>Đỉnh gia tốc</th><th>Xác suất</th></tr>',k=D.nal;
+  for(var i=D.al.length-1;i>=0;i--,k--){var a=D.al[i];s+='<tr><td>'+k+'</td><td>'+luc(a)+'</td><td>'+vn(a[1],2)+' g</td><td>'+vn(a[2],3)+'</td></tr>'}
+  $('log').className='';$('log').innerHTML=s+'</table>'}
+ veW();veP()}
+function cu(){if(!D)return 0;return D.now>1.7e9?Date.now()/1000-D.now:(Date.now()-lastMsg)/1000}
+function nhan(j){D=j;lastMsg=Date.now();fail=0;ve();if(TU_XA&&cu()>8)matKetNoi('Thiết bị đang ngắt','Dữ liệu cuối lúc '+gio(D.now))}
+function lay(){var c=new AbortController(),to=setTimeout(function(){c.abort()},2500);
+ fetch('/api',{cache:'no-store',signal:c.signal}).then(function(r){return r.json()}).then(function(j){clearTimeout(to);nhan(j)})
+ .catch(function(){clearTimeout(to);if(++fail>=3)matKetNoi('Mất kết nối','Kiểm tra WiFi của thiết bị')})
+ .finally(function(){setTimeout(lay,1000)})}
+function tuXa(){var nguon=['https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js','https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js'],i=0;
+ matKetNoi('Đang kết nối…','Máy chủ MQTT, chủ đề '+CHU_DE);
+ (function nap(){if(i>=nguon.length){matKetNoi('Không tải được thư viện MQTT','Kiểm tra Internet');return}
+  var sc=document.createElement('script');sc.src=nguon[i++];sc.onerror=nap;sc.onload=batDau;document.head.appendChild(sc)})();
+ function batDau(){var cl=mqtt.connect(MQTT_URL,{clientId:'xem_'+Math.random().toString(16).slice(2,10),reconnectPeriod:3000,connectTimeout:8000});
+  cl.on('connect',function(){cl.subscribe(CHU_DE);if(!D)matKetNoi('Đang chờ thiết bị…','Đã nối máy chủ, chưa có dữ liệu từ thiết bị')});
+  cl.on('message',function(t,m){try{nhan(JSON.parse(m.toString()))}catch(e){}});
+  cl.on('offline',function(){matKetNoi('Mất kết nối Internet','Đang thử lại…')});
+  setInterval(function(){if(D&&cu()>8)matKetNoi('Thiết bị đang ngắt','Dữ liệu cuối lúc '+(D.now>1.7e9?gio(D.now):'không rõ'))},1000)}}
+window.addEventListener('resize',function(){if(D){veW();veP()}});
+if(TU_XA)tuXa();else lay();
+</script>
+</body>
+</html>
